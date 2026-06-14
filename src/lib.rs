@@ -41,10 +41,11 @@ pub extern "C" fn shutdown_game() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn update_game(dt: f32) {
-    // Safety: The engine ensures that `setup_game` was called before this, so `PLUGIN` has been
-    // initialized.
-    let plugin = unsafe { PLUGIN.get().unwrap_unchecked() };
-    plugin.update_game(dt);
+    // The engine starts calling `update_game` as soon as the plugin is discovered, which
+    // can be before `setup_game` runs, so `PLUGIN` may not be initialized yet.
+    if let Some(plugin) = PLUGIN.get() {
+        plugin.update_game(dt);
+    }
 }
 
 #[unsafe(no_mangle)]

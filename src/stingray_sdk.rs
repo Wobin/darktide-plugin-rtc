@@ -19,28 +19,20 @@ pub use bindings::PluginApiID;
 use bindings::lua_CFunction;
 pub use bindings::lua_State;
 
+// `PluginApi` is generated from `plugin_api.h`. The engine reads its function
+// pointers at fixed offsets, so the layout matters (see the note in that header).
 impl std::default::Default for PluginApi {
     fn default() -> Self {
         Self {
-            version: 69,
+            version: 74,
             flags: 3,
+            _padding: [0; 0x40],
             setup_game: None,
             update_game: None,
-            shutdown_game: None,
+            unknown_callback1: None,
             get_name: None,
             loaded: None,
-            start_reload: None,
-            unloaded: None,
-            finish_reload: None,
-            setup_resources: None,
-            shutdown_resources: None,
-            unregister_world: None,
-            register_world: None,
-            get_hash: None,
-            unkfunc13: None,
-            unkfunc14: None,
-            unkfunc15: None,
-            debug_draw: None,
+            shutdown_game: None,
         }
     }
 }

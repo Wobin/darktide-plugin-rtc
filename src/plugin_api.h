@@ -69,79 +69,42 @@ extern "C"
 	/* This function can be used by the plugin to query for engine APIs. */
 	typedef void *(*GetApiFunction)(unsigned api);
 
+	/* Darktide (Patch 1.11) plugin API.
+
+	   The engine reads these function pointers at fixed offsets, so the layout
+	   matters: there are 0x40 bytes between `flags` and `setup_game`. An earlier
+	   version of this header placed the lifecycle pointers immediately after `flags`
+	   (`setup_game` at 0x38); on current builds the engine then reads the wrong slots
+	   and never calls the plugin. This layout matches the stock plugins. */
 	struct PluginApi
 	{
 #ifdef __cplusplus
-		uint32_t version = 69;
+		uint32_t version = 74;
 		uint32_t flags = 3; // lua plugin
 #else
-	uint32_t version;
-	uint32_t flags;
+		uint32_t version;
+		uint32_t flags;
 #endif
-
-		/* Called to initialize the plugin once it has been loaded into memory. For
-		   plugins loaded at boot, this function is called once all plugins have been
-		   loaded (so you can query for other plugins in this function). For plugins
-		   loaded on demand, this function is called as soon as the plugin have been
-		   loaded. */
-		void (*loaded)(GetApiFunction get_engine_api);
-
-		// Seemingly not called by current versions of the engine, at least in release
-		// mode.
-		/* Called at the start of a "hot reload" of the plugin DLL. Should return a
-				pointer to a serialized "state" for the plugin.*/
-		void *(*start_reload)(GetApiFunction get_engine_api);
-
-		// Seemingly not called by current versions of the engine, at least in release
-		// mode.
-		/* Called just before the plugin is unloaded. */
-		void (*unloaded)();
-
-		// Seemingly not called by current versions of the engine, at least in release
-		// mode.
-		/* Called to finalized the "hot reload" after the plugin has been reloaded
-		   with the new code. Should restore the state from the serialized state data.
-		   Note that it is the responsibility of the plugin to free the state data. */
-		void (*finish_reload)(GetApiFunction get_engine_api, void *state);
-
-		/* Called when the engine sets up the ResourceManager. At this point you can
-		   use the ResourceManagerApi to add support for resource manager loading of
-		   your custom data types. */
-		void (*setup_resources)(GetApiFunction get_engine_api);
-
-		/* Called when the engine shuts down the ResourceManager. */
-		void (*shutdown_resources)();
+		uint8_t _padding[0x40];
 
 		/* Called when the engine sets up the game. At this point, you can use the
 		   functions in the LuaApi to add functions to the engine's Lua API. */
 		void (*setup_game)(GetApiFunction get_engine_api);
 
-		/* Called per game frame. */
+		/* Called per game frame. May be called before `setup_game`. */
 		void (*update_game)(float dt);
 
-		/* Called when the engine shuts down the game. */
-		void (*shutdown_game)();
-
-		/* Called before a world is about to be destroyed and removed from the engines
-		 * list of worlds. */
-		void (*unregister_world)(CApiWorld *world);
-
-		/* Called after the world has been created and is about to be added to the
-		 * engines list of worlds */
-		void (*register_world)(CApiWorld *world);
-
-		/* Returns the hash of the plugin. (Optional) */
-		uint64_t (*get_hash)();
+		void (*unknown_callback1)();
 
 		/* Returns the name of the plugin. */
 		const char *(*get_name)();
 
-		void (*unkfunc13)();
-		void (*unkfunc14)();
-		void *(*unkfunc15)(); // returns some func table
+		/* Called once the plugin has been loaded into memory. For plugins loaded at
+		   boot, this is called once all plugins have been loaded. */
+		void (*loaded)(GetApiFunction get_engine_api);
 
-		/* Called by the engine to draw debug visuals into the world. */
-		void (*debug_draw)(CApiWorld *world, struct StateReflectionStream *srs);
+		/* Called when the engine shuts down the game. */
+		void (*shutdown_game)();
 	};
 
 	/* Opaque struct representing a Lua state. */
