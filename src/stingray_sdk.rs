@@ -19,28 +19,20 @@ pub use bindings::PluginApiID;
 use bindings::lua_CFunction;
 pub use bindings::lua_State;
 
+// `PluginApi` is generated from `plugin_api.h`. The engine reads its function
+// pointers at fixed offsets, so the layout matters (see the note in that header).
 impl std::default::Default for PluginApi {
     fn default() -> Self {
         Self {
-            version: 69,
+            version: 74,
             flags: 3,
+            _padding: [0; 0x40],
             setup_game: None,
             update_game: None,
-            shutdown_game: None,
+            unknown_callback1: None,
             get_name: None,
             loaded: None,
-            start_reload: None,
-            unloaded: None,
-            finish_reload: None,
-            setup_resources: None,
-            shutdown_resources: None,
-            unregister_world: None,
-            register_world: None,
-            get_hash: None,
-            unkfunc13: None,
-            unkfunc14: None,
-            unkfunc15: None,
-            debug_draw: None,
+            shutdown_game: None,
         }
     }
 }
@@ -191,10 +183,20 @@ impl LuaApi {
                 pushstring: (*api).pushstring.unwrap_unchecked(),
                 pushboolean: (*api).pushboolean.unwrap_unchecked(),
                 pushvalue: (*api).pushvalue.unwrap_unchecked(),
-                lib_ref: (*api).lib_ref.unwrap_unchecked(),
+                // The vendored LuaApi struct is missing one field before lib_ref,
+                // so bindgen mislocates lib_ref (0x348) and getscriptenvironmentstate
+                // (0x3f8). The engine's real offsets, verified by disassembling
+                // Darktide.exe, are 0x350 (luaL_ref) and 0x400. Read those two slots
+                // directly from the raw struct. rawgeti/call are before the
+                // divergence and remain correct via bindgen.
+                lib_ref: ::core::mem::transmute::<usize, unsafe extern "C" fn(*mut lua_State, i32) -> i32>(
+                    *(api as *const usize).add(0x350 / 8),
+                ),
                 rawgeti: (*api).rawgeti.unwrap_unchecked(),
                 call: (*api).call.unwrap_unchecked(),
-                getscriptenvironmentstate: (*api).getscriptenvironmentstate.unwrap_unchecked(),
+                getscriptenvironmentstate: ::core::mem::transmute::<usize, unsafe extern "C" fn() -> *mut lua_State>(
+                    *(api as *const usize).add(0x400 / 8),
+                ),
                 lua_type: (*api).type_.unwrap_unchecked(),
                 lua_typename: (*api).lua_typename.unwrap_unchecked(),
             }

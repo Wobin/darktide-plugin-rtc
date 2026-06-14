@@ -7,7 +7,6 @@ mod stingray_sdk;
 use plugin::Plugin;
 use stingray_sdk::{GetApiFunction, PluginApi, PluginApiID};
 
-// TODO: Change these
 /// The name that the plugin is registered to the engine as.
 /// Must be unique across all plugins.
 pub const PLUGIN_NAME: &str = "darktide-plugin-rtc";
@@ -18,8 +17,13 @@ static PLUGIN: OnceLock<Plugin> = OnceLock::new();
 
 #[unsafe(no_mangle)]
 pub extern "C" fn get_name() -> *const c_char {
-    let s = CString::new(PLUGIN_NAME).expect("Failed to create CString from plugin name");
-    s.as_ptr()
+    // The engine calls this repeatedly, so it must be cheap and must return a
+    // pointer that stays valid for the lifetime of the process. Back it with a
+    // process-lifetime CString. (The original returned a pointer into a CString
+    // that was dropped on return - a use-after-free.)
+    static NAME: OnceLock<CString> = OnceLock::new();
+    NAME.get_or_init(|| CString::new(PLUGIN_NAME).expect("plugin name has no interior NUL"))
+        .as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -32,19 +36,31 @@ pub extern "C" fn setup_game(get_engine_api: GetApiFunction) {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn loaded(_get_engine_api: GetApiFunction) {
+    // Called by the engine to initialize the plugin once it has been loaded into
+    // memory, and then again periodically. The engine invokes this slot, so it
+    // must not be null. A no-op is sufficient (matches the stock plugins); real
+    // setup happens in `setup_game`.
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn shutdown_game() {
-    // Safety: The engine ensures that `setup_game` was called before this, so `PLUGIN` has been
-    // initialized.
-    let plugin = unsafe { PLUGIN.get().unwrap_unchecked() };
-    plugin.shutdown_game();
+    // The engine calls `shutdown_game` during early boot, BEFORE `setup_game`,
+    // so `PLUGIN` may not be initialized yet. (The original `unwrap_unchecked()`
+    // was UB there - it produced a garbage `Plugin` reference and faulted through
+    // a tokio Mutex, crashing the engine during boot.) Guard it like `update_game`.
+    if let Some(plugin) = PLUGIN.get() {
+        plugin.shutdown_game();
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn update_game(dt: f32) {
-    // Safety: The engine ensures that `setup_game` was called before this, so `PLUGIN` has been
-    // initialized.
-    let plugin = unsafe { PLUGIN.get().unwrap_unchecked() };
-    plugin.update_game(dt);
+    // The engine starts calling `update_game` as soon as the plugin is discovered,
+    // which can be before `setup_game` runs, so `PLUGIN` may not be initialized yet.
+    if let Some(plugin) = PLUGIN.get() {
+        plugin.update_game(dt);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -53,12 +69,35 @@ pub extern "C" fn get_plugin_api(id: PluginApiID) -> *mut PluginApi {
         let api = PluginApi {
             get_name: Some(get_name),
             setup_game: Some(setup_game),
+            loaded: Some(loaded),
             update_game: Some(update_game),
             shutdown_game: Some(shutdown_game),
             ..Default::default()
         };
 
-        Box::into_raw(Box::new(api))
+        // The engine reads more of the PluginApi struct than the vendored header
+        // declares. The full Stingray PluginApi (see the official SDK header) is
+        // ~0x1A8 bytes - it continues past `shutdown_game` with register_world,
+        // unregister_world, units_spawned, units_unspawned, debug_draw,
+        // get_render_env, render and a `void *reserved[32]` tail. The SDK doc
+        // says unsupported functions may be left NULL, so zero-filling those
+        // trailing bytes is the sanctioned representation. A bare heap
+        // `Box<PluginApi>` instead left allocator metadata there, which the
+        // engine dereferenced as a pointer and crashed on (access violation).
+        // Stock C++ plugins return a `static` struct whose trailing bytes are
+        // zeroed `.data` - same effect. 0x200 of zeroed tail comfortably covers
+        // the full struct plus margin.
+        #[repr(C)]
+        struct PaddedPluginApi {
+            api: PluginApi,
+            _tail: [u8; 0x200],
+        }
+        let boxed = Box::new(PaddedPluginApi {
+            api,
+            _tail: [0; 0x200],
+        });
+        // `api` is the first field (repr(C)), so this is also a valid `*mut PluginApi`.
+        Box::into_raw(boxed) as *mut PluginApi
     } else {
         std::ptr::null_mut()
     }
