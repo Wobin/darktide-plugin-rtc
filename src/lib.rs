@@ -56,8 +56,8 @@ pub extern "C" fn shutdown_game() {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn update_game(dt: f32) {
-    // The engine starts calling `update_game` as soon as the plugin is discovered,
-    // which can be before `setup_game` runs, so `PLUGIN` may not be initialized yet.
+    // The engine starts calling `update_game` as soon as the plugin is discovered, which
+    // can be before `setup_game` runs, so `PLUGIN` may not be initialized yet.
     if let Some(plugin) = PLUGIN.get() {
         plugin.update_game(dt);
     }
