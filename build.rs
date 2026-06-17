@@ -5,11 +5,30 @@ use std::path::PathBuf;
 use std::{env, process::Command};
 
 const HEADER_NAME: &str = "src/plugin_api.h";
+/// Pre-generated, checked-in bindgen output. Used by default so the crate builds
+/// on machines without libclang/LLVM (bindgen needs libclang to parse the header).
+/// Regenerate it by building with `REGEN_BINDINGS=1` set on a machine that has
+/// libclang available - that refreshes this file from `src/plugin_api.h`.
+const VENDORED_BINDINGS: &str = "src/bindings_prebuilt.rs";
 
 fn main() {
     println!("cargo:rerun-if-changed={}", HEADER_NAME);
+    println!("cargo:rerun-if-changed={}", VENDORED_BINDINGS);
+    println!("cargo:rerun-if-env-changed=REGEN_BINDINGS");
     set_build_version();
 
+    let out_path = PathBuf::from(env::var("OUT_DIR").unwrap());
+    let dest = out_path.join("bindings.rs");
+    let vendored = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap()).join(VENDORED_BINDINGS);
+
+    // Default path: copy the vendored bindings. No libclang required.
+    if env::var_os("REGEN_BINDINGS").is_none() && vendored.exists() {
+        std::fs::copy(&vendored, &dest).expect("Couldn't copy vendored bindings");
+        return;
+    }
+
+    // Regeneration path (REGEN_BINDINGS=1, or no vendored file yet): run bindgen,
+    // emit into OUT_DIR, and refresh the vendored copy so libclang-less builds work.
     let bindings = bindgen::Builder::default()
         .header(HEADER_NAME)
         .rustified_enum("PluginApiID")
@@ -17,16 +36,12 @@ fn main() {
         .generate()
         .expect("Unable to generate bindings");
 
-    let out_path = PathBuf::from(env::var("OUT_DIR").unwrap());
     bindings
-        .write_to_file(out_path.join("bindings.rs"))
+        .write_to_file(&dest)
         .expect("Couldn't write bindings!");
-
-    if cfg!(debug_assertions) {
-        bindings
-            .write_to_file(out_path.join("../../../bindings.rs"))
-            .expect("Couldn't write bindings to debug path");
-    }
+    bindings
+        .write_to_file(&vendored)
+        .expect("Couldn't update vendored bindings");
 }
 
 fn get_git_version() -> Option<String> {

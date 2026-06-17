@@ -12,6 +12,22 @@ use uuid::Uuid;
 
 const LUA_REGISTRYINDEX: i32 = -10000;
 
+/// Verbose logging is gated behind the `RTC_DEBUG` environment variable so normal
+/// play stays quiet. Set `RTC_DEBUG=1` (anything other than empty/`0`/`false`)
+/// before launching the game to flood the Darktide log with peer/connection trace.
+/// Read once and cached - the value can't change for the process lifetime.
+fn rtc_debug_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        env::var("RTC_DEBUG")
+            .map(|v| {
+                let v = v.trim();
+                !v.is_empty() && v != "0" && !v.eq_ignore_ascii_case("false")
+            })
+            .unwrap_or(false)
+    })
+}
+
 pub(crate) struct Plugin {
     pub log: Arc<LoggingApi>,
     pub lua: LuaApi,
@@ -95,8 +111,14 @@ extern "C" fn connect(l: *mut lua_State) -> i32 {
             callbacks.insert(channel.clone(), on_peer_disconnected_callback);
         }
 
-        let url = format!("wss://rtc.darkti.de/{}", channel);
+        let url = format!("wss://darktide.dpdns.org/{}", channel);
         plugin.log.info(PLUGIN_NAME, format!("Connecting to {url}"));
+        plugin.debug(
+            PLUGIN_NAME,
+            format!(
+                "connect: channel={channel} arg_types=(1:{arg_1_type}, 2:{arg_2_type}, 3:{arg_3_type}, 4:{arg_4_type}); callbacks registered"
+            ),
+        );
 
         plugin.tokio_runtime.spawn(async move {
             let result = std::panic::AssertUnwindSafe(async move {
@@ -240,6 +262,15 @@ extern "C" fn disconnect(l: *mut lua_State) -> i32 {
 }
 
 impl Plugin {
+    /// Emit a `[debug]`-tagged line to the Darktide log, but only when `RTC_DEBUG`
+    /// is set. Routes through the engine `info` channel since the Stingray
+    /// `LoggingApi` exposes no dedicated debug level.
+    pub fn debug(&self, system: &str, message: String) {
+        if rtc_debug_enabled() {
+            self.log.info(system, format!("[debug] {message}"));
+        }
+    }
+
     pub fn new(get_engine_api: GetApiFunction) -> Self {
         let log = Arc::new(LoggingApi::get(get_engine_api));
         let lua = LuaApi::get(get_engine_api);
@@ -267,6 +298,13 @@ impl Plugin {
             PLUGIN_NAME,
             format!(
                 "Setting up v{version} ({git_version}) built on {build_date} using {rustc_version}"
+            ),
+        );
+        self.log.info(
+            PLUGIN_NAME,
+            format!(
+                "RTC_DEBUG verbose logging: {}",
+                if rtc_debug_enabled() { "ON" } else { "off" }
             ),
         );
         self.lua
@@ -311,10 +349,38 @@ impl Plugin {
                 .remove(&channel);
         }
 
+        // Channels whose socket closed this frame. Evicted after the loop so the
+        // next frame stops polling a dead socket.
+        let mut closed_channels: Vec<String> = Vec::new();
+
         let callbacks = self.on_message_callbacks.blocking_lock();
         for (channel, socket) in self.sockets.blocking_lock().iter_mut() {
-            // Handle any new peers
-            for (peer, state) in socket.update_peers() {
+            // Handle any new peers. matchbox's `update_peers()` is `try_update_peers().unwrap()`
+            // and panics with `ChannelError::Closed` once the socket future has been dropped
+            // (the connection closed). Use the fallible variant so a closed socket is evicted
+            // instead of re-panicking every frame.
+            let peer_changes = match socket.try_update_peers() {
+                Ok(changes) => changes,
+                Err(err) => {
+                    self.log.info(
+                        PLUGIN_NAME,
+                        format!("[Channel: {channel}] socket closed ({err:?}); removing from poll set"),
+                    );
+                    closed_channels.push(channel.clone());
+                    continue;
+                }
+            };
+            if !peer_changes.is_empty() {
+                self.debug(
+                    PLUGIN_NAME,
+                    format!(
+                        "[Channel: {channel}] {} peer state change(s); {} connected peer(s) now",
+                        peer_changes.len(),
+                        socket.connected_peers().count()
+                    ),
+                );
+            }
+            for (peer, state) in peer_changes {
                 match state {
                     PeerState::Connected => {
                         self.log.info(
@@ -349,6 +415,10 @@ impl Plugin {
             if let Some(callback) = callbacks.get(channel) {
                 for (peer, packet) in socket.channel_mut(0).receive() {
                     let message = String::from_utf8_lossy(&packet);
+                    self.debug(
+                        PLUGIN_NAME,
+                        format!("[Channel: {channel}] recv {} byte(s) from {peer}", packet.len()),
+                    );
                     self.log.info(
                         PLUGIN_NAME,
                         format!("[Channel: {channel}] Message from {peer}: {message:?}"),
@@ -372,7 +442,28 @@ impl Plugin {
 
                     let packet = message.as_bytes().to_vec().into_boxed_slice();
                     if recipient == "all" {
-                        for peer in socket.connected_peers().collect::<Vec<PeerId>>() {
+                        let peers = socket.connected_peers().collect::<Vec<PeerId>>();
+                        if peers.is_empty() {
+                            // The original code silently dropped broadcasts when no peers
+                            // were connected - the most likely reason a live party scan
+                            // appears to "send" but no one ever replies. Make it loud.
+                            self.log.warning(
+                                PLUGIN_NAME,
+                                format!(
+                                    "[Channel {channel}] broadcast to \"all\" but 0 connected peers - message dropped ({} byte(s))",
+                                    packet.len()
+                                ),
+                            );
+                        } else {
+                            self.debug(
+                                PLUGIN_NAME,
+                                format!(
+                                    "[Channel {channel}] broadcast to \"all\" -> {} connected peer(s)",
+                                    peers.len()
+                                ),
+                            );
+                        }
+                        for peer in peers {
                             socket.channel_mut(0).send(packet.clone(), peer);
                         }
                     } else {
@@ -387,6 +478,26 @@ impl Plugin {
                         }
                     }
                 }
+            }
+        }
+        // Release the message-callback lock before the cleanup below re-locks it.
+        drop(callbacks);
+
+        // Evict sockets that closed this frame, along with their send queue and
+        // callbacks, so the next frame neither re-polls (and re-panics on) them nor
+        // leaks their registry entries.
+        if !closed_channels.is_empty() {
+            let mut sockets = self.sockets.blocking_lock();
+            let mut send_queue = self.send_queue.blocking_lock();
+            let mut on_connected = self.on_peer_connected_callbacks.blocking_lock();
+            let mut on_message = self.on_message_callbacks.blocking_lock();
+            let mut on_disconnected = self.on_peer_disconnected_callbacks.blocking_lock();
+            for channel in &closed_channels {
+                sockets.remove(channel);
+                send_queue.remove(channel);
+                on_connected.remove(channel);
+                on_message.remove(channel);
+                on_disconnected.remove(channel);
             }
         }
     }

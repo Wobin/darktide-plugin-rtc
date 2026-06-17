@@ -33,6 +33,19 @@ pub extern "C" fn setup_game(get_engine_api: GetApiFunction) {
     PLUGIN
         .set(plugin)
         .expect("Failed to initalize global plugin object.");
+
+    // A Rust panic in any `extern "C"` slot aborts the whole engine (panics can't
+    // unwind across the FFI boundary), and the panic text goes to stderr which
+    // Darktide does not capture. Route panic info through the engine logger so it
+    // lands in the console log, and pair this with catch_unwind in update_game so a
+    // panic degrades to a logged error instead of killing the game.
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(plugin) = PLUGIN.get() {
+            plugin.log.error(PLUGIN_NAME, format!("PANIC: {info}"));
+        }
+        previous(info);
+    }));
 }
 
 #[unsafe(no_mangle)]
@@ -59,7 +72,12 @@ pub extern "C" fn update_game(dt: f32) {
     // The engine starts calling `update_game` as soon as the plugin is discovered, which
     // can be before `setup_game` runs, so `PLUGIN` may not be initialized yet.
     if let Some(plugin) = PLUGIN.get() {
-        plugin.update_game(dt);
+        // Never let a panic in the per-frame update path cross the `extern "C"`
+        // boundary - that aborts the engine. The panic hook (set in setup_game)
+        // logs the cause; here we just swallow it so the game keeps running.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            plugin.update_game(dt);
+        }));
     }
 }
 

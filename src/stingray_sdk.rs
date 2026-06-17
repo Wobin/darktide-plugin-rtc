@@ -58,6 +58,20 @@ pub struct LoggingApi {
     error: unsafe extern "C" fn(*const c_char, *const c_char),
 }
 
+/// Build a CString that can't fail: interior NUL bytes are replaced with '?'.
+/// Logging must never panic - it runs across the `extern "C"` boundary and the
+/// panic hook itself logs through here, so a panic would re-enter / abort.
+fn cstr_lossy(v: impl Into<Vec<u8>>) -> CString {
+    let mut bytes = v.into();
+    for b in bytes.iter_mut() {
+        if *b == 0 {
+            *b = b'?';
+        }
+    }
+    // Safe: no interior NULs remain; from_vec_unchecked appends the terminator.
+    unsafe { CString::from_vec_unchecked(bytes) }
+}
+
 impl LoggingApi {
     pub fn get(f: GetApiFunction) -> Self {
         let api = unsafe {
@@ -75,24 +89,24 @@ impl LoggingApi {
     }
 
     pub fn info(&self, system: impl Into<Vec<u8>>, message: impl Into<Vec<u8>>) {
-        let system = CString::new(system).expect("Invalid CString");
-        let message = CString::new(message).expect("Invalid CString");
+        let system = cstr_lossy(system);
+        let message = cstr_lossy(message);
         unsafe {
             (self.info)(system.as_ptr(), message.as_ptr());
         }
     }
 
     pub fn warning(&self, system: impl Into<Vec<u8>>, message: impl Into<Vec<u8>>) {
-        let system = CString::new(system).expect("Invalid CString");
-        let message = CString::new(message).expect("Invalid CString");
+        let system = cstr_lossy(system);
+        let message = cstr_lossy(message);
         unsafe {
             (self.warning)(system.as_ptr(), message.as_ptr());
         }
     }
 
     pub fn error(&self, system: impl Into<Vec<u8>>, message: impl Into<Vec<u8>>) {
-        let system = CString::new(system).expect("Invalid CString");
-        let message = CString::new(message).expect("Invalid CString");
+        let system = cstr_lossy(system);
+        let message = cstr_lossy(message);
         unsafe {
             (self.error)(system.as_ptr(), message.as_ptr());
         }
