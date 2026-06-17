@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RTC Monitor</title>
+<style>
+  :root {
+    --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #c9d1d9;
+    --muted: #8b949e; --green: #3fb950; --red: #f85149; --blue: #58a6ff;
+    --amber: #d29922; --accent: #58a6ff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+    border-bottom: 1px solid var(--border); background: var(--panel);
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  #status { margin-left: auto; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  #dot { width: 9px; height: 9px; border-radius: 50%; background: var(--red); }
+  #dot.live { background: var(--green); }
+  .strip {
+    display: flex; flex-wrap: wrap; gap: 10px; padding: 12px 16px;
+    border-bottom: 1px solid var(--border);
+  }
+  .stat {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 12px; min-width: 96px;
+  }
+  .stat .k { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+  .stat .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
+  main { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; padding: 12px 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+  .card h2 { font-size: 12px; margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--border); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+  .card .body { max-height: 60vh; overflow: auto; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px 12px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 600; position: sticky; top: 0; background: var(--panel); }
+  td.id, td.peer { font-size: 12px; color: var(--blue); }
+  .room-head td { background: #11161d; color: var(--text); font-weight: 600; }
+  .ev { display: grid; grid-template-columns: 70px 88px 1fr; gap: 8px; padding: 4px 12px; border-bottom: 1px solid var(--border); }
+  .ev .t { color: var(--muted); }
+  .ev .kind { font-weight: 600; }
+  .ev.connect .kind { color: var(--green); }
+  .ev.disconnect .kind { color: var(--red); }
+  .ev.signal .kind { color: var(--blue); }
+  .ev .msg { color: var(--text); overflow: hidden; text-overflow: ellipsis; }
+  canvas { display: block; width: 100%; height: 48px; }
+  .empty { padding: 16px; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <h1>RTC Monitor</h1>
+  <span id="status"><span id="dot"></span><span id="statustext">connecting…</span></span>
+</header>
+
+<div class="strip" id="strip">
+  <div class="stat"><div class="k">Peers</div><div class="v" id="s-peers">–</div></div>
+  <div class="stat"><div class="k">Rooms</div><div class="v" id="s-rooms">–</div></div>
+  <div class="stat"><div class="k">Lifetime conns</div><div class="v" id="s-life">–</div></div>
+  <div class="stat"><div class="k">Signals</div><div class="v" id="s-signals">–</div></div>
+  <div class="stat"><div class="k">KeepAlives</div><div class="v" id="s-keep">–</div></div>
+  <div class="stat"><div class="k">Uptime</div><div class="v" id="s-uptime">–</div></div>
+  <div class="stat"><div class="k">CPU</div><div class="v" id="s-cpu">–</div></div>
+  <div class="stat"><div class="k">Mem (RSS)</div><div class="v" id="s-mem">–</div></div>
+  <div class="stat"><div class="k">Threads</div><div class="v" id="s-threads">–</div></div>
+  <div class="stat" style="flex:1; min-width:160px;"><div class="k">Signals/s</div><canvas id="spark"></canvas></div>
+</div>
+
+<main>
+  <div class="card">
+    <h2>Rooms &amp; peers</h2>
+    <div class="body"><table id="rooms"><tbody><tr><td class="empty">No rooms</td></tr></tbody></table></div>
+  </div>
+  <div class="card">
+    <h2>Event log</h2>
+    <div class="body" id="log"><div class="empty">No events yet</div></div>
+  </div>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const MAX_LOG = 400;
+let sparkData = [];
+let lastSignals = null;
+
+function fmtBytes(b) {
+  if (!b) return "0 B";
+  const u = ["B","KB","MB","GB"]; let i = 0; let n = b;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + " " + u[i];
+}
+function fmtDur(s) {
+  s = Math.floor(s);
+  const h = Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${sec}s`;
+  return `${sec}s`;
+}
+function ago(ms) {
+  return fmtDur((Date.now() - ms) / 1000);
+}
+function timeOf(ms) {
+  const d = new Date(ms);
+  return d.toLocaleTimeString([], {hour12:false}) ;
+}
+
+function drawSpark() {
+  const c = $("spark"); const ctx = c.getContext("2d");
+  const w = c.width = c.clientWidth * devicePixelRatio;
+  const h = c.height = c.clientHeight * devicePixelRatio;
+  ctx.clearRect(0,0,w,h);
+  if (sparkData.length < 2) return;
+  const max = Math.max(1, ...sparkData);
+  ctx.beginPath();
+  sparkData.forEach((v,i) => {
+    const x = i/(sparkData.length-1)*w;
+    const y = h - (v/max)*(h-4) - 2;
+    i ? ctx.lineTo(x,y) : ctx.moveTo(x,y);
+  });
+  ctx.strokeStyle = "#58a6ff"; ctx.lineWidth = 1.5*devicePixelRatio; ctx.stroke();
+}
+
+function renderSnapshot(s) {
+  $("s-peers").textContent = s.peer_total;
+  $("s-rooms").textContent = s.room_total;
+  $("s-life").textContent = s.counters.lifetime_connections;
+  $("s-signals").textContent = s.counters.signals_forwarded;
+  $("s-keep").textContent = s.counters.keepalives;
+  $("s-uptime").textContent = fmtDur(s.health.uptime_s);
+  $("s-cpu").textContent = s.health.cpu_percent.toFixed(1) + "%";
+  $("s-mem").textContent = fmtBytes(s.health.mem_rss_bytes);
+  $("s-threads").textContent = s.health.threads;
+
+  // sparkline of signals/interval
+  if (lastSignals !== null) {
+    sparkData.push(Math.max(0, s.counters.signals_forwarded - lastSignals));
+    if (sparkData.length > 60) sparkData.shift();
+    drawSpark();
+  }
+  lastSignals = s.counters.signals_forwarded;
+
+  // rooms table
+  const tb = $("rooms").querySelector("tbody");
+  tb.innerHTML = "";
+  if (!s.rooms.length) {
+    tb.innerHTML = '<tr><td class="empty">No rooms</td></tr>';
+  } else {
+    for (const r of s.rooms) {
+      const head = document.createElement("tr");
+      head.className = "room-head";
+      head.innerHTML = `<td colspan="3">${escapeHtml(r.room || "(root)")} — ${r.peers.length} peer(s)</td>`;
+      tb.appendChild(head);
+      const hr = document.createElement("tr");
+      hr.innerHTML = `<th>peer id</th><th>origin</th><th>connected</th>`;
+      tb.appendChild(hr);
+      for (const p of r.peers) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td class="id">${escapeHtml(p.id)}</td><td>${escapeHtml(p.origin)}</td><td>${ago(p.connected_at_ms)}</td>`;
+        tb.appendChild(tr);
+      }
+    }
+  }
+
+  // seed the log from recent_events on first paint only
+  if ($("log").dataset.seeded !== "1" && s.recent_events && s.recent_events.length) {
+    $("log").dataset.seeded = "1";
+    $("log").innerHTML = "";
+    s.recent_events.slice(-MAX_LOG).forEach(addEvent);
+  }
+}
+
+function escapeHtml(x) {
+  return String(x).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+
+function addEvent(e) {
+  const log = $("log");
+  if (log.querySelector(".empty")) log.innerHTML = "";
+  const div = document.createElement("div");
+  div.className = "ev " + e.kind;
+  const msg = [e.peer, e.room ? `[${e.room}]` : null, e.detail].filter(Boolean).join(" ");
+  div.innerHTML = `<span class="t">${timeOf(e.ts_ms)}</span><span class="kind">${e.kind}</span><span class="msg">${escapeHtml(msg)}</span>`;
+  log.insertBefore(div, log.firstChild);
+  while (log.childElementCount > MAX_LOG) log.removeChild(log.lastChild);
+}
+
+function connect() {
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/api/live`);
+  ws.onopen = () => { $("dot").classList.add("live"); $("statustext").textContent = "live"; };
+  ws.onclose = () => {
+    $("dot").classList.remove("live"); $("statustext").textContent = "reconnecting…";
+    setTimeout(connect, 1500);
+  };
+  ws.onmessage = ev => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "snapshot") renderSnapshot(m);
+    else if (m.type === "event") addEvent(m);
+  };
+}
+window.addEventListener("resize", drawSpark);
+connect();
+</script>
+</body>
+</html>

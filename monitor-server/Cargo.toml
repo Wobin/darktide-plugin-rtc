@@ -1,0 +1,33 @@
+# Empty [workspace] makes this crate its own workspace root so it is independent
+# of the parent darktide-plugin-rtc package's build (same pattern as rtc-minimal-test).
+[workspace]
+
+[package]
+name = "rtc-monitor-server"
+version = "0.1.0"
+edition = "2021"
+description = "Drop-in matchbox signaling server for Darktide RTC with a built-in live connection monitor dashboard."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# Pinned to match the DLL's matchbox_socket 0.11 wire protocol.
+matchbox_signaling = "0.11"
+matchbox_protocol = { version = "0.11", features = ["json"] }
+async-trait = "0.1"
+axum = { version = "0.7", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+uuid = { version = "1", features = ["serde", "v4"] }
+clap = { version = "4", features = ["derive", "env"] }
+tracing = { version = "0.1", features = ["log"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+thiserror = "2.0"
+
+[dev-dependencies]
+tokio-tungstenite = "0.24"
+
+[profile.release]
+opt-level = 3
