@@ -68,7 +68,16 @@ async fn main() {
                     .query_params
                     .get("next")
                     .and_then(|next| next.parse::<usize>().ok());
-                state.monitor.note_request(connection.origin, room_id.0.clone());
+                // Optional self-tag for the dashboard (already URL-decoded by axum's
+                // Query extractor). Does not affect the room / pairing.
+                let label = connection
+                    .query_params
+                    .get("n")
+                    .cloned()
+                    .unwrap_or_default();
+                state
+                    .monitor
+                    .note_request(connection.origin, room_id.0.clone(), label);
                 let room = RequestedRoom { id: room_id, next };
                 state.add_waiting_client(connection.origin, room);
                 Ok(true) // allow all clients

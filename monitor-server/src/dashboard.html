@@ -155,14 +155,14 @@ function renderSnapshot(s) {
     for (const r of s.rooms) {
       const head = document.createElement("tr");
       head.className = "room-head";
-      head.innerHTML = `<td colspan="3">${escapeHtml(r.room || "(root)")} — ${r.peers.length} peer(s)</td>`;
+      head.innerHTML = `<td colspan="4">${escapeHtml(r.room || "(root)")} — ${r.peers.length} peer(s)</td>`;
       tb.appendChild(head);
       const hr = document.createElement("tr");
-      hr.innerHTML = `<th>peer id</th><th>origin</th><th>connected</th>`;
+      hr.innerHTML = `<th>name</th><th>peer id</th><th>origin</th><th>connected</th>`;
       tb.appendChild(hr);
       for (const p of r.peers) {
         const tr = document.createElement("tr");
-        tr.innerHTML = `<td class="id">${escapeHtml(p.id)}</td><td>${escapeHtml(p.origin)}</td><td>${ago(p.connected_at_ms)}</td>`;
+        tr.innerHTML = `<td>${escapeHtml(p.label || "—")}</td><td class="id">${escapeHtml(p.id)}</td><td>${escapeHtml(p.origin)}</td><td>${ago(p.connected_at_ms)}</td>`;
         tb.appendChild(tr);
       }
     }

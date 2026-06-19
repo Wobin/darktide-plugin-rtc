@@ -26,6 +26,9 @@ pub struct PeerInfo {
     pub id: String,
     pub room: String,
     pub origin: String,
+    /// Self-reported display label from the connect URL's ?n= query param (e.g. the
+    /// player's character name). Empty if the client did not tag itself.
+    pub label: String,
     /// Wall-clock connect time (epoch millis), for "connected for N" display.
     pub connected_at_ms: u64,
 }
@@ -82,6 +85,7 @@ pub enum Push {
 
 struct PendingConn {
     room: String,
+    label: String,
 }
 
 struct Inner {
@@ -145,21 +149,20 @@ impl Monitor {
         let _ = self.tx.send(Push::Event(ev));
     }
 
-    /// A websocket upgrade was requested; remember which room this origin asked for.
-    pub fn note_request(&self, origin: SocketAddr, room: String) {
+    /// A websocket upgrade was requested; remember which room (and self-tag label)
+    /// this origin asked for.
+    pub fn note_request(&self, origin: SocketAddr, room: String, label: String) {
         let mut inner = self.inner.lock().unwrap();
-        inner.pending.insert(origin, PendingConn { room });
+        inner.pending.insert(origin, PendingConn { room, label });
     }
 
     /// The origin was assigned a peer id - it is now a connected signaling peer.
     pub fn assign(&self, origin: SocketAddr, peer_id: PeerId) {
-        let (room, id) = {
+        let (room, label, id) = {
             let mut inner = self.inner.lock().unwrap();
-            let room = inner
-                .pending
-                .remove(&origin)
-                .map(|p| p.room)
-                .unwrap_or_default();
+            let pending = inner.pending.remove(&origin);
+            let room = pending.as_ref().map(|p| p.room.clone()).unwrap_or_default();
+            let label = pending.map(|p| p.label).unwrap_or_default();
             let id = peer_id.to_string();
             inner.counters.lifetime_connections += 1;
             inner.peers.insert(
@@ -168,17 +171,22 @@ impl Monitor {
                     id: id.clone(),
                     room: room.clone(),
                     origin: origin.to_string(),
+                    label: label.clone(),
                     connected_at_ms: epoch_millis(),
                 },
             );
-            (room, id)
+            (room, label, id)
         };
         self.emit(Event {
             ts_ms: epoch_millis(),
             kind: "connect".into(),
             peer: Some(id),
             room: Some(room),
-            detail: Some(origin.to_string()),
+            detail: Some(if label.is_empty() {
+                origin.to_string()
+            } else {
+                format!("{label} @ {origin}")
+            }),
         });
     }
 
